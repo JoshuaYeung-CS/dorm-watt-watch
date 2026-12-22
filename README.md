@@ -66,7 +66,9 @@ Interval Start,Consumption (kWh)                              <- one timestamp c
 2025-01-01T00:00:00-05:00,0.42
 ```
 5, 15, 30 or 60 minute intervals; ISO or US dates; a `UNITS` column of `Wh` is converted. Time
-zones are dropped and times are read as local clock time. Readings are summed to clock hours;
+zones are dropped and times are read as local clock time. A reading that appears twice (overlapping
+downloads joined into one file) is counted once, two different readings for the same moment stop the
+report with an error, and rows that cannot be read are counted in it. Readings are summed to clock hours;
 hours with missing readings are left out of the fit.
 
 **Temperature CSV** (optional, strongly recommended): `timestamp,temp_f` (or `temp_c`), hourly.

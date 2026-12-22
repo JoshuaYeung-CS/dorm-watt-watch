@@ -55,6 +55,89 @@ def test_parse_rejects_garbage():
         read_usage_text("hello,world\n1,2\n")
 
 
+def _hourly(rows):
+    return "Interval Start,Consumption (kWh)\n" + "".join(f"{t},{v}\n" for t, v in rows)
+
+
+def _clock_change_days(second_hour):
+    """1-3 November 2025, 1.0 kWh an hour. Clocks go back on the 2nd, so 1:00 comes twice there."""
+    rows = []
+    for d in (1, 2, 3):
+        for h in range(24):
+            rows.append((f"2025-11-{d:02d} {h:02d}:00", 1.0))
+            if d == 2 and h == 1 and second_hour is not None:
+                rows.append(("2025-11-02 01:00", second_hour))
+    return rows
+
+
+def test_overlapping_downloads_are_counted_once():
+    text = SAMPLE_CSV.read_text()
+    body = text.split("NOTES\n", 1)[1]
+    one, joined = read_usage_text(text), read_usage_text(text + body)
+    assert joined.total_kwh == pytest.approx(one.total_kwh)
+    assert joined.repeated_rows == len(body.splitlines()) and one.repeated_rows == 0
+    assert "counted once" in joined.notes[0] and one.notes == []
+
+
+@pytest.mark.parametrize("second_hour", [1.0, 0.4])
+def test_clock_change_hour_keeps_both_readings(second_hour):
+    rows = _clock_change_days(second_hour)
+    for text in (_hourly(rows), _hourly(rows + rows)):  # alone, and as two overlapping downloads
+        u = read_usage_text(text)
+        assert u.hourly_kwh[25] == pytest.approx(1.0 + second_hour)
+        assert u.total_kwh == pytest.approx(72 + second_hour)
+
+
+@pytest.mark.parametrize("hour", [1, 2])
+def test_the_european_clock_change_hour_keeps_both_readings(hour):
+    def days(*dates):  # 1.0 kWh an hour, and a second reading of 0.4 for one hour of the middle day
+        rows = [(f"2025-10-{d} {h:02d}:00", 1.0) for d in dates for h in range(24)]
+        rows.insert(24 + hour + 1, (f"2025-10-{dates[1]} {hour:02d}:00", 0.4))
+        return rows
+
+    rows = days(25, 26, 27)  # clocks go back on the last Sunday of October, the 26th
+    for text in (_hourly(rows), _hourly(rows + rows)):
+        assert read_usage_text(text).total_kwh == pytest.approx(72.4)
+    with pytest.raises(ValueError, match="different readings"):
+        read_usage_text(_hourly(days(18, 19, 20)))
+
+
+@pytest.mark.parametrize("second_hour", [1.0, 0.4])
+def test_a_download_that_ends_inside_the_repeated_hour(second_hour):
+    rows = _clock_change_days(second_hour)
+    for joined in (rows[:26] + rows, rows + rows[:26]):  # the shorter one stops after the first 1:00
+        assert read_usage_text(_hourly(joined)).total_kwh == pytest.approx(72 + second_hour)
+
+
+def test_a_file_it_cannot_use_gets_a_message_not_a_traceback(tmp_path, capsys):
+    bad = tmp_path / "bad.csv"
+    bad.write_text("hello,world\n1,2\n")
+    for path, words in ((bad, "header row"), (tmp_path / "missing.csv", "missing.csv")):
+        assert main(["report", str(path), "--out", str(tmp_path / "r.html")]) == 2
+        assert words in capsys.readouterr().err
+    assert not (tmp_path / "r.html").exists()
+
+
+def test_clock_change_hour_left_out_by_the_utility_is_not_doubled():
+    rows = _clock_change_days(None)
+    assert read_usage_text(_hourly(rows + rows)).total_kwh == pytest.approx(72)
+
+
+def test_two_different_readings_for_one_moment_are_refused():
+    text = _rows(fmt="pge")
+    solar = "\n".join(line.replace("Electric usage", "Electric generation").replace("0.250", "0.100")
+                      for line in text.splitlines()[4:])
+    with pytest.raises(ValueError, match=r"2025-03-01 00:00: 0\.25 and 0\.1 kWh \(Electric generation and Electric usage\)"):
+        read_usage_text(text.rstrip("\n") + "\n" + solar + "\n")
+
+
+def test_unreadable_rows_are_counted():
+    bad = ["not a date,5"] * 4 + ["2025-11-04 00:00,n/a"] * 3 + ["2025-11-04 01:00,"] * 2 + ["Total"]
+    u = read_usage_text(_hourly(_clock_change_days(1.0)) + "\n".join(bad) + "\n\n")
+    assert u.skipped_rows == 10 and u.total_kwh == pytest.approx(73)
+    assert u.notes == ["10 rows in the file could not be read and were skipped (a footer or notes at the end is normal)."]
+
+
 def test_incomplete_hours_are_nan():
     st = np.array(["2025-01-01T00:00", "2025-01-01T00:15", "2025-01-01T00:30", "2025-01-01T00:45",
                    "2025-01-01T01:00"], dtype="datetime64[m]")

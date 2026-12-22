@@ -42,6 +42,7 @@ def run_report(csv_path, checklist_path=None, temps_path=None, out="report.html"
     cl = _checklist(checklist_path, args)
     temps = read_temps(temps_path, usage.hours) if temps_path else None
     est = dg.estimate(usage.hours, usage.hourly_kwh, cl, temps, n_boot=n_boot)
+    est.warnings = usage.notes + est.warnings
     g = resolve(cl.zip, cl.subregion, cl.state)
     val = load_validation(VALIDATION_JSON)
     p = make_plan(est, cl, g, category_errors(val))
@@ -112,7 +113,11 @@ def main(argv: list[str] | None = None) -> int:
         temps = a.temps
         if temps is None and Path(a.csv).resolve() == SAMPLE_CSV.resolve():
             temps = str(SAMPLE_TEMPS)
-        est, p, g, s = run_report(a.csv, a.checklist, temps, a.out, a.json_out, a, n_boot=a.boot)
+        try:
+            est, p, g, s = run_report(a.csv, a.checklist, temps, a.out, a.json_out, a, n_boot=a.boot)
+        except (ValueError, OSError) as e:  # a file or option it can't use; the message says which
+            print(f"dormwatt: {e}", file=sys.stderr)
+            return 2
         f = 365 / est.days
         print(f"{est.days:.0f} days, {est.total_kwh * f:,.0f} kWh/yr. Grid {g.subregion}: {g.kg_co2e_per_kwh:.3f} kg CO2e/kWh; "
               f"price ${g.price_usd_per_kwh:.4f}/kWh ({g.state}).")
@@ -128,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
               f"(${lo * g.price_usd_per_kwh:.0f}-{hi * g.price_usd_per_kwh:.0f}), {mid * g.kg_co2e_per_kwh:.0f} kg CO2e "
               f"({lo * g.kg_co2e_per_kwh:.0f}-{hi * g.kg_co2e_per_kwh:.0f}; "
               f"{mid * g.kg_co2e_per_kwh_nonbaseload:.0f} at the non-baseload rate)")
+        for w in est.warnings:
+            print(f"Note: {w}")
         print(f"wrote {a.out}")
     elif a.cmd == "validate":
         from .validate import run
